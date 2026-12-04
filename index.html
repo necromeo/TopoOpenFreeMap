@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OpenFreeMap + Topography</title>
+
+    <!-- Load Tailwind CSS for clean, responsive UI styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Load Inter font -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Load MapLibre GL JS v6 CSS -->
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/maplibre-gl@6.20.0/dist/maplibre-gl.css"
+    />
+  </head>
+  <body class="m-0 p-0 overflow-hidden font-['Inter',sans-serif] antialiased">
+    <!-- Full-viewport Map Container -->
+    <div id="map" style="width: 100vw; height: 100vh; margin: 0;"></div>
+
+    <!-- Floating Style & Topography Control Bar (Top-Left) -->
+    <div class="fixed top-3 left-3 z-10 flex flex-wrap items-center gap-3 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-3.5 py-2 rounded-xl shadow-lg border border-slate-200/80 dark:border-slate-700/80">
+      <div class="flex items-center gap-2">
+        <label
+          for="style-switcher"
+          class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 select-none"
+        >
+          Style
+        </label>
+        <select
+          id="style-switcher"
+          aria-label="Select OpenFreeMap style"
+          class="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-medium rounded-lg px-2.5 py-1.5 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-colors"
+        >
+          <option value="liberty" selected>Liberty</option>
+          <option value="liberty-3d">Liberty 3D</option>
+          <option value="bright">Bright</option>
+          <option value="positron">Positron</option>
+          <option value="dark">Dark</option>
+          <option value="fiord">Fiord</option>
+        </select>
+      </div>
+
+      <div class="h-5 w-px bg-slate-200 dark:bg-slate-700 hidden sm:block">
+      </div>
+
+      <!-- Topography Layer Toggles -->
+      <div class="flex items-center gap-3 text-sm font-medium text-slate-700 dark:text-slate-200 select-none">
+        <label class="flex items-center gap-1.5 cursor-pointer">
+          <input
+            type="checkbox"
+            id="toggle-hillshade"
+            checked
+            class="rounded text-blue-600 focus:ring-blue-500 cursor-pointer"
+          />
+          <span>Hillshade</span>
+        </label>
+
+        <label class="flex items-center gap-1.5 cursor-pointer">
+          <input
+            type="checkbox"
+            id="toggle-contours"
+            checked
+            class="rounded text-blue-600 focus:ring-blue-500 cursor-pointer"
+          />
+          <span>Contours</span>
+        </label>
+
+        <label class="flex items-center gap-1.5 cursor-pointer">
+          <input
+            type="checkbox"
+            id="toggle-terrain"
+            class="rounded text-blue-600 focus:ring-blue-500 cursor-pointer"
+          />
+          <span>3D Terrain</span>
+        </label>
+      </div>
+    </div>
+
+    <!-- Non-blocking Error Notification Toast (Hidden by default) -->
+    <div
+      id="error-toast"
+      role="status"
+      class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-20 bg-red-600 text-white text-sm font-medium px-4 py-2.5 rounded-xl shadow-xl transition-opacity"
+    >
+      Unable to load map resources. Please check your connection.
+    </div>
+
+    <!-- Initialize MapLibre GL JS v6 & maplibre-contour via ESM -->
+    <script type="module">
+    import mlcontour from "https://esm.sh/maplibre-contour@0.1.0";
+        import * as maplibregl from "https://unpkg.com/maplibre-gl@6.20.0/dist/maplibre-gl.mjs";
+
+        const STYLE_BASE_URL = "https://tiles.openfreemap.org/styles/";
+        const TERRARIUM_TILES =
+            "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
+
+        const errorToast = document.getElementById("error-toast",);
+        const hillshadeCheckbox = document.getElementById("toggle-hillshade",);
+        const contoursCheckbox = document.getElementById("toggle-contours",);
+        const terrainCheckbox = document.getElementById("toggle-terrain",);
+
+        try {
+            // Initialize maplibre-contour DemSource (shares tiles cleanly with MapLibre)
+            const demSource = new mlcontour.DemSource({
+                url: TERRARIUM_TILES,
+                encoding: "terrarium",
+                maxzoom: 15,
+                worker: true,
+            },);
+            demSource.setupMaplibre(maplibregl,);
+
+            const map = new maplibregl.Map({
+                container: "map",
+                style: `${STYLE_BASE_URL}liberty`,
+                center: [-58.44, -34.60,],
+                zoom: 11.5,
+                maxPitch: 85,
+            },);
+
+            // Add zoom, compass, and 3D terrain controls
+            map.addControl(new maplibregl.NavigationControl(), "top-right",);
+            map.addControl(
+                new maplibregl.TerrainControl({
+                    source: "terrain-dem",
+                    exaggeration: 1.3,
+                },),
+                "top-right",
+            );
+
+            // Helper to find the first symbol/road layer so hillshading sits underneath labels & roads
+            function getFirstOverlayLayerId() {
+                const layers = map.getStyle().layers || [];
+                const target = layers.find(
+                    (l,) =>
+                        l.type === "symbol"
+                        || l.id.includes("road",)
+                        || l.id.includes("highway",)
+                        || l.id.includes("water",),
+                );
+                return target ? target.id : undefined;
+            }
+
+            // Apply topography sources & layers (runs on initial load and every style switch)
+            function applyTopographyLayers() {
+                const isDark = ["dark", "fiord",].includes(
+                    document.getElementById("style-switcher",).value,
+                );
+
+                // 1. Add Raster-DEM source for Hillshading & 3D Terrain
+                if (!map.getSource("terrain-dem",)) {
+                    map.addSource("terrain-dem", {
+                        type: "raster-dem",
+                        tiles: [TERRARIUM_TILES,],
+                        encoding: "terrarium",
+                        tileSize: 256,
+                        maxzoom: 15,
+                    },);
+                }
+
+                // 2. Add Vector Contour source generated from the same DEM
+                if (!map.getSource("contour-source",)) {
+                    map.addSource("contour-source", {
+                        type: "vector",
+                        tiles: [
+                            demSource.contourProtocolUrl({
+                                multiplier: 1, // Elevation in meters
+                                thresholds: {
+                                    // zoom: [minor_interval_m, major_interval_m]
+                                    10: [100, 500,],
+                                    11: [50, 250,],
+                                    12: [25, 100,],
+                                    14: [10, 50,],
+                                },
+                                contourLayer: "contours",
+                                elevationKey: "ele",
+                                levelKey: "level",
+                            },),
+                        ],
+                        maxzoom: 15,
+                    },);
+                }
+
+                const beforeLayerId = getFirstOverlayLayerId();
+
+                // 3. Add Hillshade Layer
+                if (!map.getLayer("hillshade-layer",)) {
+                    map.addLayer(
+                        {
+                            id: "hillshade-layer",
+                            type: "hillshade",
+                            source: "terrain-dem",
+                            layout: {
+                                visibility: hillshadeCheckbox.checked
+                                    ? "visible"
+                                    : "none",
+                            },
+                            paint: {
+                                "hillshade-exaggeration": 0.45,
+                                "hillshade-shadow-color": isDark
+                                    ? "#000000"
+                                    : "#475569",
+                                "hillshade-highlight-color": isDark
+                                    ? "#334155"
+                                    : "#ffffff",
+                            },
+                        },
+                        beforeLayerId,
+                    );
+                }
+
+                // 4. Add Contour Lines Layer
+                if (!map.getLayer("contour-lines",)) {
+                    map.addLayer(
+                        {
+                            id: "contour-lines",
+                            type: "line",
+                            source: "contour-source",
+                            "source-layer": "contours",
+                            layout: {
+                                visibility: contoursCheckbox.checked
+                                    ? "visible"
+                                    : "none",
+                                "line-join": "round",
+                                "line-cap": "round",
+                            },
+                            paint: {
+                                "line-color": isDark ? "#94a3b8" : "#78350f",
+                                "line-opacity": [
+                                    "match",
+                                    ["get", "level",],
+                                    1,
+                                    0.5, // Major contour lines
+                                    0.22, // Minor contour lines
+                                ],
+                                "line-width": [
+                                    "match",
+                                    ["get", "level",],
+                                    1,
+                                    1.2,
+                                    0.6,
+                                ],
+                            },
+                        },
+                        beforeLayerId,
+                    );
+                }
+
+                // 5. Add Contour Elevation Labels Layer
+                if (!map.getLayer("contour-labels",)) {
+                    map.addLayer({
+                        id: "contour-labels",
+                        type: "symbol",
+                        source: "contour-source",
+                        "source-layer": "contours",
+                        filter: ["==", ["get", "level",], 1,], // Only label major contours
+                        layout: {
+                            visibility: contoursCheckbox.checked
+                                ? "visible"
+                                : "none",
+                            "symbol-placement": "line",
+                            "text-size": 10,
+                            "text-field": ["concat", ["number-format", [
+                                "get",
+                                "ele",
+                            ], {},], " m",],
+                            "text-font": ["Noto Sans Regular",],
+                        },
+                        paint: {
+                            "text-color": isDark ? "#cbd5e1" : "#78350f",
+                            "text-halo-color": isDark ? "#0f172a" : "#ffffff",
+                            "text-halo-width": 1.5,
+                        },
+                    },);
+                }
+
+                // 6. Sync 3D Terrain state
+                if (terrainCheckbox.checked) {
+                    map.setTerrain({
+                        source: "terrain-dem",
+                        exaggeration: 1.3,
+                    },);
+                } else {
+                    map.setTerrain(null,);
+                }
+            }
+
+            // Re-apply topography whenever the base style finishes loading
+            map.on("style.load", applyTopographyLayers,);
+
+            // UI Event Listeners
+            const styleSwitcher = document.getElementById("style-switcher",);
+            styleSwitcher.addEventListener("change", (event,) => {
+                map.setStyle(`${STYLE_BASE_URL}${event.target.value}`,);
+            },);
+
+            hillshadeCheckbox.addEventListener("change", (e,) => {
+                if (map.getLayer("hillshade-layer",)) {
+                    map.setLayoutProperty(
+                        "hillshade-layer",
+                        "visibility",
+                        e.target.checked ? "visible" : "none",
+                    );
+                }
+            },);
+
+            contoursCheckbox.addEventListener("change", (e,) => {
+                const visibility = e.target.checked ? "visible" : "none";
+                ["contour-lines", "contour-labels",].forEach((layerId,) => {
+                    if (map.getLayer(layerId,)) {
+                        map.setLayoutProperty(
+                            layerId,
+                            "visibility",
+                            visibility,
+                        );
+                    }
+                },);
+            },);
+
+            terrainCheckbox.addEventListener("change", (e,) => {
+                if (e.target.checked) {
+                    map.setTerrain({
+                        source: "terrain-dem",
+                        exaggeration: 1.3,
+                    },);
+                    if (map.getPitch() < 30) {
+                        map.easeTo({ pitch: 50, duration: 600, },);
+                    }
+                } else {
+                    map.setTerrain(null,);
+                    map.easeTo({ pitch: 0, duration: 600, },);
+                }
+            },);
+
+            // Keep checkbox synced if user clicks MapLibre's built-in TerrainControl button
+            map.on("terrain", () => {
+                terrainCheckbox.checked = Boolean(map.getTerrain(),);
+            },);
+
+            // Surface tile or style loading errors cleanly
+            map.on("error", (err,) => {
+                console.error("MapLibre error:", err,);
+            },);
+        } catch (error) {
+            console.error("Failed to initialize MapLibre GL JS:", error,);
+            errorToast.classList.remove("hidden",);
+        }
+    </script>
+  </body>
+</html>
