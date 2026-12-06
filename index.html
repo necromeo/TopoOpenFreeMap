@@ -83,6 +83,59 @@
           <span>3D Terrain</span>
         </label>
       </div>
+
+      <div class="h-5 w-px bg-slate-200 dark:bg-slate-700 hidden sm:block">
+      </div>
+
+      <!-- Hillshade Exaggeration Slider -->
+      <div class="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-200 select-none">
+        <label
+          for="hillshade-exaggeration"
+          class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+        >
+          Shade
+        </label>
+        <input
+          type="range"
+          id="hillshade-exaggeration"
+          min="0"
+          max="1.5"
+          step="0.05"
+          value="0.5"
+          class="w-20 accent-blue-600 cursor-pointer"
+        />
+        <span
+          id="hillshade-exaggeration-value"
+          class="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300 w-10 text-right"
+        >
+          0.50
+        </span>
+      </div>
+
+      <!-- Hillshade Light Angle Slider -->
+      <div class="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-200 select-none">
+        <label
+          for="hillshade-angle"
+          class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+        >
+          Angle
+        </label>
+        <input
+          type="range"
+          id="hillshade-angle"
+          min="0"
+          max="360"
+          step="5"
+          value="315"
+          class="w-20 accent-blue-600 cursor-pointer"
+        />
+        <span
+          id="hillshade-angle-value"
+          class="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300 w-11 text-right"
+        >
+          315°
+        </span>
+      </div>
     </div>
 
     <!-- Non-blocking Error Notification Toast (Hidden by default) -->
@@ -104,6 +157,8 @@
             "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp";
         const TERRAIN_DEM_MAXZOOM = 10;
         const CONTOUR_MINZOOM = 11;
+        const DEFAULT_HILLSHADE_EXAGGERATION = 0.5;
+        const DEFAULT_HILLSHADE_ANGLE = 315;
         const TERRAIN_EXAGGERATION = 1;
 
         const TERRAIN_SOURCE_ID = "terrain-dem";
@@ -117,6 +172,39 @@
         const hillshadeCheckbox = document.getElementById("toggle-hillshade",);
         const contoursCheckbox = document.getElementById("toggle-contours",);
         const terrainCheckbox = document.getElementById("toggle-terrain",);
+        const hillshadeSlider = document.getElementById(
+            "hillshade-exaggeration",
+        );
+        const hillshadeValueLabel = document.getElementById(
+            "hillshade-exaggeration-value",
+        );
+        const angleSlider = document.getElementById("hillshade-angle",);
+        const angleValueLabel = document.getElementById(
+            "hillshade-angle-value",
+        );
+
+        let hillshadeExaggeration = DEFAULT_HILLSHADE_EXAGGERATION;
+        let hillshadeAngle = DEFAULT_HILLSHADE_ANGLE;
+
+        function getHillshadeExaggeration() {
+            const parsed = Number.parseFloat(hillshadeSlider.value,);
+            return Number.isFinite(parsed,)
+                ? parsed
+                : DEFAULT_HILLSHADE_EXAGGERATION;
+        }
+
+        function syncHillshadeLabel() {
+            hillshadeValueLabel.textContent = hillshadeExaggeration.toFixed(2,);
+        }
+
+        function getHillshadeAngle() {
+            const parsed = Number.parseFloat(angleSlider.value,);
+            return Number.isFinite(parsed,) ? parsed : DEFAULT_HILLSHADE_ANGLE;
+        }
+
+        function syncAngleLabel() {
+            angleValueLabel.textContent = `${Math.round(hillshadeAngle,)}°`;
+        }
 
         try {
             // Singleton DemSource sharing decoded DEM tiles across terrain, hillshade, and contours
@@ -150,6 +238,21 @@
                 const layers = map.getStyle().layers || [];
                 const target = layers.find((l,) => l.type === "symbol");
                 return target ? target.id : undefined;
+            }
+
+            function applyHillshadePaint() {
+                if (map.getLayer(HILLSHADE_LAYER_ID,)) {
+                    map.setPaintProperty(
+                        HILLSHADE_LAYER_ID,
+                        "hillshade-exaggeration",
+                        hillshadeExaggeration,
+                    );
+                    map.setPaintProperty(
+                        HILLSHADE_LAYER_ID,
+                        "hillshade-illumination-direction",
+                        hillshadeAngle,
+                    );
+                }
             }
 
             function applyTopographyLayers() {
@@ -190,14 +293,17 @@
                                     : "none",
                             },
                             paint: {
-                                "hillshade-exaggeration": 0.5,
+                                "hillshade-exaggeration": hillshadeExaggeration,
                                 "hillshade-shadow-color": "#000000",
                                 "hillshade-highlight-color": "#ffffff",
-                                "hillshade-illumination-direction": 315,
+                                "hillshade-illumination-direction":
+                                    hillshadeAngle,
                             },
                         },
                         beforeLayerId,
                     );
+                } else {
+                    applyHillshadePaint();
                 }
 
                 // 4. Contour source & line layer
@@ -289,6 +395,8 @@
                 }
             }
 
+            syncHillshadeLabel();
+            syncAngleLabel();
             map.on("style.load", applyTopographyLayers,);
 
             const styleSwitcher = document.getElementById("style-switcher",);
@@ -334,6 +442,33 @@
                     map.setTerrain(null,);
                     map.easeTo({ pitch: 0, duration: 600, },);
                 }
+            },);
+
+            function ensureHillshadeVisible() {
+                if (!hillshadeCheckbox.checked) {
+                    hillshadeCheckbox.checked = true;
+                    if (map.getLayer(HILLSHADE_LAYER_ID,)) {
+                        map.setLayoutProperty(
+                            HILLSHADE_LAYER_ID,
+                            "visibility",
+                            "visible",
+                        );
+                    }
+                }
+            }
+
+            hillshadeSlider.addEventListener("input", () => {
+                hillshadeExaggeration = getHillshadeExaggeration();
+                syncHillshadeLabel();
+                ensureHillshadeVisible();
+                applyHillshadePaint();
+            },);
+
+            angleSlider.addEventListener("input", () => {
+                hillshadeAngle = getHillshadeAngle();
+                syncAngleLabel();
+                ensureHillshadeVisible();
+                applyHillshadePaint();
             },);
 
             map.on("terrain", () => {
