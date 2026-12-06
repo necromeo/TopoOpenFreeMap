@@ -100,8 +100,18 @@
         import * as maplibregl from "https://unpkg.com/maplibre-gl@6.20.0/dist/maplibre-gl.mjs";
 
         const STYLE_BASE_URL = "https://tiles.openfreemap.org/styles/";
-        const TERRARIUM_TILES =
-            "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
+        const TERRAIN_TILES_URL =
+            "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp";
+        const TERRAIN_DEM_MAXZOOM = 10;
+        const CONTOUR_MINZOOM = 11;
+        const TERRAIN_EXAGGERATION = 1;
+
+        const TERRAIN_SOURCE_ID = "terrain-dem";
+        const HILLSHADE_SOURCE_ID = "terrain-hillshade-dem";
+        const HILLSHADE_LAYER_ID = "terrain-hillshade";
+        const CONTOUR_SOURCE_ID = "terrain-contours";
+        const CONTOUR_LINE_LAYER_ID = "terrain-contour-lines";
+        const CONTOUR_LABEL_LAYER_ID = "terrain-contour-labels";
 
         const errorToast = document.getElementById("error-toast",);
         const hillshadeCheckbox = document.getElementById("toggle-hillshade",);
@@ -109,12 +119,11 @@
         const terrainCheckbox = document.getElementById("toggle-terrain",);
 
         try {
-            // Initialize maplibre-contour DemSource (shares tiles cleanly with MapLibre)
+            // Singleton DemSource sharing decoded DEM tiles across terrain, hillshade, and contours
             const demSource = new mlcontour.DemSource({
-                url: TERRARIUM_TILES,
+                url: TERRAIN_TILES_URL,
                 encoding: "terrarium",
-                maxzoom: 15,
-                worker: true,
+                maxzoom: TERRAIN_DEM_MAXZOOM,
             },);
             demSource.setupMaplibre(maplibregl,);
 
@@ -130,123 +139,110 @@
             map.addControl(new maplibregl.NavigationControl(), "top-right",);
             map.addControl(
                 new maplibregl.TerrainControl({
-                    source: "terrain-dem",
-                    exaggeration: 1.3,
+                    source: TERRAIN_SOURCE_ID,
+                    exaggeration: TERRAIN_EXAGGERATION,
                 },),
                 "top-right",
             );
 
-            // Helper to find the first symbol/road layer so hillshading sits underneath labels & roads
-            function getFirstOverlayLayerId() {
+            // Place terrain shading below symbol layers so labels remain legible
+            function getFirstSymbolLayerId() {
                 const layers = map.getStyle().layers || [];
-                const target = layers.find(
-                    (l,) =>
-                        l.type === "symbol"
-                        || l.id.includes("road",)
-                        || l.id.includes("highway",)
-                        || l.id.includes("water",),
-                );
+                const target = layers.find((l,) => l.type === "symbol");
                 return target ? target.id : undefined;
             }
 
-            // Apply topography sources & layers (runs on initial load and every style switch)
             function applyTopographyLayers() {
-                const isDark = ["dark", "fiord",].includes(
-                    document.getElementById("style-switcher",).value,
-                );
-
-                // 1. Add Raster-DEM source for Hillshading & 3D Terrain
-                if (!map.getSource("terrain-dem",)) {
-                    map.addSource("terrain-dem", {
+                // 1. Terrain DEM source for 3D terrain extrusion
+                if (!map.getSource(TERRAIN_SOURCE_ID,)) {
+                    map.addSource(TERRAIN_SOURCE_ID, {
                         type: "raster-dem",
-                        tiles: [TERRARIUM_TILES,],
                         encoding: "terrarium",
+                        tiles: [demSource.sharedDemProtocolUrl,],
                         tileSize: 256,
-                        maxzoom: 15,
+                        maxzoom: TERRAIN_DEM_MAXZOOM,
                     },);
                 }
 
-                // 2. Add Vector Contour source generated from the same DEM
-                if (!map.getSource("contour-source",)) {
-                    map.addSource("contour-source", {
-                        type: "vector",
-                        tiles: [
-                            demSource.contourProtocolUrl({
-                                multiplier: 1, // Elevation in meters
-                                thresholds: {
-                                    // zoom: [minor_interval_m, major_interval_m]
-                                    10: [100, 500,],
-                                    11: [50, 250,],
-                                    12: [25, 100,],
-                                    14: [10, 50,],
-                                },
-                                contourLayer: "contours",
-                                elevationKey: "ele",
-                                levelKey: "level",
-                            },),
-                        ],
-                        maxzoom: 15,
+                // 2. Separate DEM source for hillshade using the shared decoded tile cache
+                if (!map.getSource(HILLSHADE_SOURCE_ID,)) {
+                    map.addSource(HILLSHADE_SOURCE_ID, {
+                        type: "raster-dem",
+                        encoding: "terrarium",
+                        tiles: [demSource.sharedDemProtocolUrl,],
+                        tileSize: 256,
+                        maxzoom: TERRAIN_DEM_MAXZOOM,
                     },);
                 }
 
-                const beforeLayerId = getFirstOverlayLayerId();
+                const beforeLayerId = getFirstSymbolLayerId();
 
-                // 3. Add Hillshade Layer
-                if (!map.getLayer("hillshade-layer",)) {
+                // 3. Hillshade layer
+                if (!map.getLayer(HILLSHADE_LAYER_ID,)) {
                     map.addLayer(
                         {
-                            id: "hillshade-layer",
+                            id: HILLSHADE_LAYER_ID,
                             type: "hillshade",
-                            source: "terrain-dem",
+                            source: HILLSHADE_SOURCE_ID,
                             layout: {
                                 visibility: hillshadeCheckbox.checked
                                     ? "visible"
                                     : "none",
                             },
                             paint: {
-                                "hillshade-exaggeration": 0.45,
-                                "hillshade-shadow-color": isDark
-                                    ? "#000000"
-                                    : "#475569",
-                                "hillshade-highlight-color": isDark
-                                    ? "#334155"
-                                    : "#ffffff",
+                                "hillshade-exaggeration": 0.5,
+                                "hillshade-shadow-color": "#000000",
+                                "hillshade-highlight-color": "#ffffff",
+                                "hillshade-illumination-direction": 315,
                             },
                         },
                         beforeLayerId,
                     );
                 }
 
-                // 4. Add Contour Lines Layer
-                if (!map.getLayer("contour-lines",)) {
+                // 4. Contour source & line layer
+                if (!map.getSource(CONTOUR_SOURCE_ID,)) {
+                    map.addSource(CONTOUR_SOURCE_ID, {
+                        type: "vector",
+                        minzoom: CONTOUR_MINZOOM,
+                        tiles: [
+                            demSource.contourProtocolUrl({
+                                overzoom: 1,
+                                thresholds: {
+                                    11: [200, 1000,],
+                                    12: [100, 500,],
+                                    13: [50, 200,],
+                                    14: [20, 100,],
+                                },
+                                elevationKey: "ele",
+                                levelKey: "level",
+                                contourLayer: "contours",
+                            },),
+                        ],
+                        maxzoom: 15,
+                    },);
+                }
+
+                if (!map.getLayer(CONTOUR_LINE_LAYER_ID,)) {
                     map.addLayer(
                         {
-                            id: "contour-lines",
+                            id: CONTOUR_LINE_LAYER_ID,
                             type: "line",
-                            source: "contour-source",
+                            source: CONTOUR_SOURCE_ID,
                             "source-layer": "contours",
                             layout: {
                                 visibility: contoursCheckbox.checked
                                     ? "visible"
                                     : "none",
-                                "line-join": "round",
-                                "line-cap": "round",
                             },
                             paint: {
-                                "line-color": isDark ? "#94a3b8" : "#78350f",
-                                "line-opacity": [
-                                    "match",
-                                    ["get", "level",],
-                                    1,
-                                    0.5, // Major contour lines
-                                    0.22, // Minor contour lines
-                                ],
+                                "line-color": "rgba(180, 140, 80, 0.5)",
                                 "line-width": [
                                     "match",
                                     ["get", "level",],
                                     1,
                                     1.2,
-                                    0.6,
+                                    0.5,
                                 ],
                             },
                         },
@@ -254,58 +250,56 @@
                     );
                 }
 
-                // 5. Add Contour Elevation Labels Layer
-                if (!map.getLayer("contour-labels",)) {
+                // 5. Contour elevation labels layer
+                if (!map.getLayer(CONTOUR_LABEL_LAYER_ID,)) {
                     map.addLayer({
-                        id: "contour-labels",
+                        id: CONTOUR_LABEL_LAYER_ID,
                         type: "symbol",
-                        source: "contour-source",
+                        source: CONTOUR_SOURCE_ID,
                         "source-layer": "contours",
-                        filter: ["==", ["get", "level",], 1,], // Only label major contours
+                        filter: ["==", ["get", "level",], 1,],
                         layout: {
                             visibility: contoursCheckbox.checked
                                 ? "visible"
                                 : "none",
                             "symbol-placement": "line",
-                            "text-size": 10,
                             "text-field": ["concat", ["number-format", [
                                 "get",
                                 "ele",
                             ], {},], " m",],
                             "text-font": ["Noto Sans Regular",],
+                            "text-size": 10,
                         },
                         paint: {
-                            "text-color": isDark ? "#cbd5e1" : "#78350f",
-                            "text-halo-color": isDark ? "#0f172a" : "#ffffff",
-                            "text-halo-width": 1.5,
+                            "text-color": "rgba(180, 140, 80, 0.8)",
+                            "text-halo-color": "rgba(0, 0, 0, 0.7)",
+                            "text-halo-width": 1,
                         },
                     },);
                 }
 
-                // 6. Sync 3D Terrain state
+                // 6. Sync 3D terrain state
                 if (terrainCheckbox.checked) {
                     map.setTerrain({
-                        source: "terrain-dem",
-                        exaggeration: 1.3,
+                        source: TERRAIN_SOURCE_ID,
+                        exaggeration: TERRAIN_EXAGGERATION,
                     },);
                 } else {
                     map.setTerrain(null,);
                 }
             }
 
-            // Re-apply topography whenever the base style finishes loading
             map.on("style.load", applyTopographyLayers,);
 
-            // UI Event Listeners
             const styleSwitcher = document.getElementById("style-switcher",);
             styleSwitcher.addEventListener("change", (event,) => {
                 map.setStyle(`${STYLE_BASE_URL}${event.target.value}`,);
             },);
 
             hillshadeCheckbox.addEventListener("change", (e,) => {
-                if (map.getLayer("hillshade-layer",)) {
+                if (map.getLayer(HILLSHADE_LAYER_ID,)) {
                     map.setLayoutProperty(
-                        "hillshade-layer",
+                        HILLSHADE_LAYER_ID,
                         "visibility",
                         e.target.checked ? "visible" : "none",
                     );
@@ -314,22 +308,24 @@
 
             contoursCheckbox.addEventListener("change", (e,) => {
                 const visibility = e.target.checked ? "visible" : "none";
-                ["contour-lines", "contour-labels",].forEach((layerId,) => {
-                    if (map.getLayer(layerId,)) {
-                        map.setLayoutProperty(
-                            layerId,
-                            "visibility",
-                            visibility,
-                        );
-                    }
-                },);
+                [CONTOUR_LINE_LAYER_ID, CONTOUR_LABEL_LAYER_ID,].forEach(
+                    (layerId,) => {
+                        if (map.getLayer(layerId,)) {
+                            map.setLayoutProperty(
+                                layerId,
+                                "visibility",
+                                visibility,
+                            );
+                        }
+                    },
+                );
             },);
 
             terrainCheckbox.addEventListener("change", (e,) => {
                 if (e.target.checked) {
                     map.setTerrain({
-                        source: "terrain-dem",
-                        exaggeration: 1.3,
+                        source: TERRAIN_SOURCE_ID,
+                        exaggeration: TERRAIN_EXAGGERATION,
                     },);
                     if (map.getPitch() < 30) {
                         map.easeTo({ pitch: 50, duration: 600, },);
@@ -340,12 +336,10 @@
                 }
             },);
 
-            // Keep checkbox synced if user clicks MapLibre's built-in TerrainControl button
             map.on("terrain", () => {
                 terrainCheckbox.checked = Boolean(map.getTerrain(),);
             },);
 
-            // Surface tile or style loading errors cleanly
             map.on("error", (err,) => {
                 console.error("MapLibre error:", err,);
             },);
